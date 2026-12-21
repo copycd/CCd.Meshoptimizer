@@ -2,6 +2,9 @@
 #include "gltfpack.h"
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include <locale.h>
@@ -17,7 +20,7 @@
 #include "../src/meshoptimizer.h"
 
 // copycd::. need to change when programe is changed.
-auto programVersion = "5.2610.27";
+auto programVersion = "5.2612.21";
 
 std::string getVersion()
 {
@@ -1461,6 +1464,238 @@ static bool checkModuleName()
 #endif
 }
 
+// copycd:: 폴더 모드(-i 에 폴더를 줌). 그 아래(하위 폴더 포함) .glb 를 모두 찾아 한 프로세스 안에서 여러 스레드로 처리함.
+//          3D Tiles 처럼 작은 파일이 수만 개면, 파일마다 gltfpack 을 띄우는 비용(30ms 남짓)이
+//          파일 하나를 처리하는 시간(1ms 안팎)보다 훨씬 커서 넣음.
+//          결과는 -o 폴더의 같은 상대 경로에 씀. 임시 파일에 다 쓴 뒤 이름을 바꾸므로 -i 와 -o 가 같아도 됨(제자리 처리).
+//          gltfpack() 은 전역 상태를 바꾸지 않아 여러 스레드에서 동시에 불러도 됨(텍스처 스레드는 gltfMain 에서 1개로 고정).
+static const char* const kFolderTempSuffix = ".gltfpack-tmp.glb";
+
+template <typename String>
+static String lowerAscii(String text)
+{
+	typedef typename String::value_type Char;
+
+	for (size_t i = 0; i < text.size(); ++i)
+		if (text[i] >= Char('A') && text[i] <= Char('Z'))
+			text[i] = Char(text[i] - Char('A') + Char('a'));
+
+	return text;
+}
+
+static bool endsWith(const std::filesystem::path::string_type& text, const std::filesystem::path::string_type& suffix)
+{
+	return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static bool isFolderInputFile(const std::filesystem::path& path)
+{
+	std::filesystem::path::string_type name = lowerAscii(path.filename().native());
+
+	// 멈춘 실행이 남긴 임시 파일은 입력으로 보지 않음.
+	if (endsWith(name, std::filesystem::path(kFolderTempSuffix).native()))
+		return false;
+
+	return endsWith(name, std::filesystem::path(".glb").native());
+}
+
+static int gltfpackFolder(const char* input, const char* output, const Settings& settings, int jobs)
+{
+	namespace fs = std::filesystem;
+
+	try
+	{
+		std::error_code ec;
+		fs::path inRoot = fs::absolute(fs::path(input), ec).lexically_normal();
+		fs::path outRoot = ec ? fs::path() : fs::absolute(fs::path(output), ec).lexically_normal();
+		if (ec)
+		{
+			fprintf(stderr, "Error: invalid folder path: %s\n", ec.message().c_str());
+			return 2;
+		}
+
+		if (fs::exists(outRoot, ec) && !fs::is_directory(outRoot, ec))
+		{
+			fprintf(stderr, "Error: output %s must be a folder when the input is a folder\n", output);
+			return 4;
+		}
+
+		fs::create_directories(outRoot, ec);
+		if (ec)
+		{
+			fprintf(stderr, "Error creating folder %s: %s\n", output, ec.message().c_str());
+			return 4;
+		}
+
+		// -o 가 -i 아래의 다른 폴더면 그 폴더는 읽지 않음(전에 쓴 결과를 다시 입력으로 읽지 않게).
+		fs::path outRelative = outRoot.lexically_relative(inRoot);
+		bool skipOutRoot = !outRelative.empty() && outRelative != fs::path(".") && *outRelative.begin() != fs::path("..");
+
+		std::vector<fs::path> files; // inRoot 기준 상대 경로
+
+		fs::recursive_directory_iterator it(inRoot, fs::directory_options::skip_permission_denied, ec);
+		fs::recursive_directory_iterator end;
+
+		while (!ec && it != end)
+		{
+			std::error_code entryError;
+
+			if (it->is_directory(entryError))
+			{
+				if (skipOutRoot && fs::equivalent(it->path(), outRoot, entryError))
+					it.disable_recursion_pending();
+			}
+			else if (it->is_regular_file(entryError) && isFolderInputFile(it->path()))
+			{
+				files.push_back(it->path().lexically_relative(inRoot));
+			}
+
+			it.increment(ec);
+		}
+
+		if (ec)
+		{
+			fprintf(stderr, "Error reading folder %s: %s\n", input, ec.message().c_str());
+			return 2;
+		}
+
+		if (files.empty())
+		{
+			printf("Folder: no .glb files in %s\n", input);
+			return 0;
+		}
+
+		std::sort(files.begin(), files.end());
+
+		// 출력 하위 폴더를 먼저 다 만듦(여러 스레드가 같은 폴더를 동시에 만들지 않게).
+		std::vector<fs::path> folders;
+		for (size_t i = 0; i < files.size(); ++i)
+			if (files[i].has_parent_path())
+				folders.push_back(files[i].parent_path());
+
+		std::sort(folders.begin(), folders.end());
+		folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
+
+		for (size_t i = 0; i < folders.size(); ++i)
+		{
+			fs::create_directories(outRoot / folders[i], ec);
+			if (ec)
+			{
+				fprintf(stderr, "Error creating folder %s: %s\n", (outRoot / folders[i]).string().c_str(), ec.message().c_str());
+				return 4;
+			}
+		}
+
+		unsigned int threads = jobs > 0 ? unsigned(jobs) : std::thread::hardware_concurrency();
+		if (threads < 1)
+			threads = 1;
+		if (threads > files.size())
+			threads = unsigned(files.size());
+
+		printf("Folder: %d files, %d threads\n", int(files.size()), int(threads));
+		fflush(stdout);
+
+		std::atomic<size_t> next(0);
+		std::atomic<size_t> done(0);
+		std::atomic<size_t> failed(0);
+		std::atomic<int> printedPercent(0);
+		std::mutex printMutex;
+
+		auto work = [&]()
+		{
+			for (;;)
+			{
+				size_t index = next.fetch_add(1);
+				if (index >= files.size())
+					break;
+
+				bool ok = false;
+				std::string source, temp;
+
+				try
+				{
+					fs::path target = outRoot / files[index];
+					source = (inRoot / files[index]).string();
+					temp = target.string() + kFolderTempSuffix;
+
+					if (gltfpack(source.c_str(), temp.c_str(), NULL, settings) == 0)
+					{
+						// 다 쓴 임시 파일로 바꿔치움(같은 이름이 있으면 덮어씀).
+						std::error_code renameError;
+						fs::rename(fs::path(temp), target, renameError);
+
+						if (renameError)
+							fprintf(stderr, "Error saving %s: %s\n", target.string().c_str(), renameError.message().c_str());
+						else
+							ok = true;
+					}
+				}
+				catch (const std::exception& e)
+				{
+					fprintf(stderr, "Error processing %s: %s\n", source.c_str(), e.what());
+				}
+				catch (...)
+				{
+					fprintf(stderr, "Error processing %s\n", source.c_str());
+				}
+
+				if (!ok)
+				{
+					if (!temp.empty())
+					{
+						std::error_code removeError;
+						fs::remove(fs::path(temp), removeError);
+					}
+
+					failed.fetch_add(1);
+					fprintf(stderr, "Failed: %s\n", source.c_str());
+				}
+
+				// 1% 넘어갈 때마다 진행 줄을 찍음.
+				size_t count = done.fetch_add(1) + 1;
+				int percent = int(count * 100 / files.size());
+				int last = printedPercent.load();
+				while (percent > last && !printedPercent.compare_exchange_weak(last, percent))
+				{
+				}
+
+				if (percent > last)
+				{
+					std::lock_guard<std::mutex> lock(printMutex);
+					printf("Folder progress: %d/%d\n", int(count), int(files.size()));
+					fflush(stdout);
+				}
+			}
+		};
+
+		std::vector<std::thread> pool;
+		try
+		{
+			for (unsigned int i = 1; i < threads; ++i)
+				pool.emplace_back(work);
+		}
+		catch (const std::exception&)
+		{
+			// 스레드를 더 못 만들면 만든 만큼으로 처리함.
+		}
+
+		work();
+
+		for (size_t i = 0; i < pool.size(); ++i)
+			pool[i].join();
+
+		printf("Folder done: %d ok, %d failed\n", int(files.size() - failed.load()), int(failed.load()));
+		fflush(stdout);
+
+		return failed.load() ? 5 : 0;
+	}
+	catch (const std::exception& e)
+	{
+		fprintf(stderr, "Error processing folder %s: %s\n", input, e.what());
+		return 2;
+	}
+}
+
 // copycd:: renamed from main() so shared library can export gltfMain directly
 int gltfMain(int argc, char** argv)
 {
@@ -1485,6 +1720,7 @@ int gltfMain(int argc, char** argv)
 	const char* input = NULL;
 	const char* output = NULL;
 	const char* report = NULL;
+	int folder_jobs = 0; // copycd:: 폴더 모드에서 동시에 처리할 파일 수(0 = CPU 수)
 	bool help = false;
 	bool test = false;
 	bool require_texc = false;
@@ -1723,6 +1959,11 @@ int gltfMain(int argc, char** argv)
 			// TODO: Warn if -noq is used and suggest -vpf instead; use -noqq to silence
 			settings.quantize = false;
 		}
+		// copycd:: 폴더 모드에서 동시에 처리할 파일 수
+		else if (strcmp(arg, "-j") == 0 && i + 1 < argc && isdigit(argv[i + 1][0]))
+		{
+			folder_jobs = clamp(atoi(argv[++i]), 0, 1024);
+		}
 		else if (strcmp(arg, "-i") == 0 && i + 1 < argc && !input)
 		{
 			input = argv[++i];
@@ -1834,8 +2075,12 @@ int gltfMain(int argc, char** argv)
 		{
 			fprintf(stderr, "\nBasics:\n");
 			fprintf(stderr, "\t-i file: input file to process, .gltf/.glb/.obj/.ply\n");
+			// copycd::
+			fprintf(stderr, "\t-i folder: process every .glb in the folder and its subfolders; -o is then a folder (it can be the same folder)\n");
 			fprintf(stderr, "\t-o file: output file path, .gltf/.glb\n");
 			fprintf(stderr, "\t-c: produce compressed gltf/glb files (-cc/-cz for higher compression ratio)\n");
+			// copycd::
+			fprintf(stderr, "\t-j N: process N files at once when the input is a folder (default: number of CPUs)\n");
 			fprintf(stderr, "\nTextures:\n");
 			fprintf(stderr, "\t-tc: convert all textures to KTX2 with BasisU supercompression\n");
 			fprintf(stderr, "\t-tu: use UASTC when encoding textures (much higher quality and much larger size)\n");
@@ -1905,6 +2150,8 @@ int gltfMain(int argc, char** argv)
 		{
 			fprintf(stderr, "\nBasics:\n");
 			fprintf(stderr, "\t-i file: input file to process, .gltf/.glb/.obj/.ply\n");
+			// copycd::
+			fprintf(stderr, "\t-i folder: process every .glb in the folder and its subfolders; -o is then a folder (it can be the same folder)\n");
 			fprintf(stderr, "\t-o file: output file path, .gltf/.glb\n");
 			fprintf(stderr, "\t-c: produce compressed gltf/glb files (-cc/-cz for higher compression ratio)\n");
 			fprintf(stderr, "\t-tc: convert all textures to KTX2 with BasisU supercompression\n");
@@ -1951,6 +2198,19 @@ int gltfMain(int argc, char** argv)
 
 	if (settings.keep_nodes && (settings.mesh_merge || settings.mesh_instancing))
 		fprintf(stderr, "Warning: option -kn disables mesh merge (-mm) and mesh instancing (-mi) optimizations\n");
+
+	// copycd:: 폴더 모드. -i 가 폴더면 그 아래 .glb 를 모두 처리함(gltfpackFolder).
+	std::error_code folderError;
+	if (std::filesystem::is_directory(std::filesystem::path(input), folderError))
+	{
+		if (report)
+		{
+			fprintf(stderr, "Option -r can not be used with a folder input\n");
+			return 1;
+		}
+
+		return gltfpackFolder(input, output, settings, folder_jobs);
+	}
 
 	return gltfpack(input, output, report, settings);
 }
