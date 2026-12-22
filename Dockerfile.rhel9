@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1
+#
+# copycd:: RHEL 9 에서 돌아갈 네이티브 바이너리를 만드는 전용 Dockerfile.
+#
+# 우리가 만든 이미지를 납품하는 게 아니라, 상대편이 만드는 RHEL 9 기반 컨테이너
+# 안에서 돌아갈 실행파일/라이브러리만 뽑아서 넘길 때 쓴다.
+#
+# [왜 따로 필요한가]
+#   RHEL 9 는 gcc 11 기반이라 libstdc++ 가 GLIBCXX_3.4.29 까지만 지원한다.
+#   다른 데서 빌드한 바이너리는 전부 여기서 걸린다 (실측)
+#     WSL ubuntu 24.04 빌드  -> GLIBC_2.38, GLIBCXX_3.4.31, 3.4.30 없음
+#     ubuntu 22.04 빌드      -> GLIBCXX_3.4.30 없음  (glibc 2.34 는 통과)
+#   그래서 RHEL 9 자체(UBI9)에서 빌드해야 한다.
+#
+# [빌드]
+#   cd /mnt/d/GitHub/CCd.Meshoptimizer
+#   docker build -f Dockerfile.rhel9 -t heliosen-gltfpack-rhel9 \
+#       --build-context basisu=../CCd.basis_universal .
+#
+# [바이너리 꺼내기]
+#   id=$(docker create heliosen-gltfpack-rhel9)
+#   docker cp $id:/opt/heliosen/gltfpack/. dist/rhel9-x64/
+#   docker rm $id
+
+# ---------- Stage 1: Build (RHEL 9) ----------
+FROM registry.access.redhat.com/ubi9/ubi:latest AS builder
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        gcc-c++ \
+        cmake \
+        make \
+        libzstd-devel \
+    && dnf clean all
+
+WORKDIR /src
+COPY --from=basisu . /src/CCd.basis_universal/
+COPY . /src/CCd.Meshoptimizer/
+
+WORKDIR /src/CCd.Meshoptimizer
+RUN rm -rf build build_linux dist \
+    && cmake -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DMESHOPT_BUILD_CCd_LINUX=ON \
+        -DMESHOPT_GLTFPACK_BASISU_PATH=/src/CCd.basis_universal \
+        -DMESHOPT_INSTALL=OFF \
+    && cmake --build build --parallel $(nproc)
+
+# ---------- Stage 2: 검증 겸 추출용 ----------
+# 순정 UBI9 에 런타임 패키지만 얹어서, 상대편 이미지와 같은 조건인지 확인한다.
+FROM registry.access.redhat.com/ubi9/ubi:latest AS runtime
+
+RUN dnf install -y --setopt=install_weak_deps=False libzstd && dnf clean all
+
+COPY --from=builder /src/CCd.Meshoptimizer/dist/linux-x64/ /opt/heliosen/gltfpack/
+
+# 여기서 실패하면 RHEL 9 에서 못 도는 것이므로 빌드가 멈춘다.
+RUN /opt/heliosen/gltfpack/HeliosenGltfpack --selftest
+
+WORKDIR /work
+CMD ["sleep", "infinity"]

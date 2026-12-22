@@ -881,8 +881,18 @@ void writeSampler(std::string& json, const cgltf_sampler& sampler)
 	}
 }
 
+// copycd:: gltfpack only warns when an image is lost and still succeeds; folder mode needs to know, since it may overwrite the original file
+static thread_local int gImageErrorCount = 0;
+
+int getImageErrorCount()
+{
+	return gImageErrorCount;
+}
+
 static void writeImageError(std::string& json, const char* action, size_t index, const char* uri, const char* reason)
 {
+	gImageErrorCount++;
+
 	append(json, "\"uri\":\"");
 	append(json, "data:image/png;base64,ERR/");
 	append(json, "\"");
@@ -1843,6 +1853,43 @@ void writeExtras(std::string& json, const cgltf_extras& extras)
 	comma(json);
 	append(json, "\"extras\":");
 	appendJson(json, extras.data);
+}
+
+// copycd:: view_offset is the index of the first buffer view written by writeMetadataViews
+void writeMetadata(std::string& json, const Metadata& metadata, size_t view_offset)
+{
+	comma(json);
+	append(json, "\"EXT_structural_metadata\":");
+
+	size_t cursor = 0;
+
+	for (size_t i = 0; i < metadata.refs.size(); ++i)
+	{
+		json.append(metadata.json, cursor, metadata.refs[i].first - cursor);
+		append(json, view_offset + metadata.refs[i].second);
+		cursor = metadata.refs[i].first;
+	}
+
+	json.append(metadata.json, cursor, std::string::npos);
+}
+
+// copycd:: contents are copied as is; property tables are not vertex data, so they don't go through getBufferView/finalizeBufferViews
+void writeMetadataViews(std::string& json, std::string& bin, const Metadata& metadata)
+{
+	for (size_t i = 0; i < metadata.views.size(); ++i)
+	{
+		// EXT_structural_metadata requires 8-byte alignment
+		bin.resize((bin.size() + 7) & ~7);
+
+		comma(json);
+		append(json, "{\"buffer\":0,\"byteOffset\":");
+		append(json, bin.size());
+		append(json, ",\"byteLength\":");
+		append(json, metadata.views[i].size());
+		append(json, "}");
+
+		bin += metadata.views[i];
+	}
 }
 
 void writeScene(std::string& json, const cgltf_scene& scene, const std::string& roots, const Settings& settings)

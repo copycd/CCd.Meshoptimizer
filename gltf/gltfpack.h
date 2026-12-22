@@ -75,7 +75,19 @@ struct Mesh
 
 	std::vector<cgltf_material_mapping> variants;
 
+	const char* features; // copycd:: EXT_mesh_features 의 JSON 원문(cgltf 가 들고 있음). -kf 가 아니면 NULL
+
 	float quality;
+};
+
+// copycd:: EXT_structural_metadata(3D Tiles 속성 표). -kf 일 때만 채움.
+//          표는 bufferView 번호로 데이터를 가리키는데 새로 쓸 때 번호와 자리가 모두 바뀌므로,
+//          바이트는 따로 들고 있고 JSON 에는 번호가 들어갈 자리만 기억해 둠.
+struct Metadata
+{
+	std::string json;                             // bufferView 번호를 뺀 확장 JSON. 비어 있으면 속성 표가 없음
+	std::vector<std::pair<size_t, size_t> > refs; // json 안에서 번호가 들어갈 자리, 가리키는 views 의 순번
+	std::vector<std::string> views;               // 표가 쓰는 bufferView 의 바이트
 };
 
 struct Track
@@ -145,6 +157,7 @@ struct Settings
 	bool keep_materials;
 	bool keep_extras;
 	bool keep_attributes;
+	bool keep_features; // copycd:: EXT_mesh_features, EXT_structural_metadata 유지
 
 	bool mesh_dedup;
 	bool mesh_merge;
@@ -333,12 +346,20 @@ bool writeFile(const char* path, const std::string& data);
 void removeFile(const char* path);
 
 cgltf_data* parseObj(const char* path, std::vector<Mesh>& meshes, const char** error);
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error);
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata = NULL);
 cgltf_data* parseSplats(const char* path, std::vector<Mesh>& meshes, const char** error);
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error);
 
 bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs);
+
+// copycd:: 목록 모드의 목록 파일(경로 문자열의 JSON 배열)을 읽음.
+bool parseFileList(const char* path, std::vector<std::string>& files, const char** error);
+
+// copycd:: -kf. metadata 가 NULL 이 아니면 parseGltf 가 부름.
+const char* parseMeshFeatures(const cgltf_primitive& primitive, const Mesh& mesh, const char** error);
+bool parseMetadata(const cgltf_data* data, Metadata& metadata);
+bool areFeaturesEqual(const Mesh& lhs, const Mesh& rhs);
 
 void processAnimation(Animation& animation, const Settings& settings);
 void processMesh(Mesh& mesh, const Settings& settings);
@@ -424,6 +445,7 @@ void writeMaterial(std::string& json, const cgltf_data* data, const cgltf_materi
 void writeBufferView(std::string& json, BufferView::Kind kind, StreamFormat::Filter filter, size_t count, size_t stride, size_t bin_offset, size_t bin_size, BufferView::Compression compression, size_t compressed_offset, size_t compressed_size, const char* meshopt_ext);
 void writeSampler(std::string& json, const cgltf_sampler& sampler);
 void writeImage(std::string& json, std::vector<BufferView>& views, const cgltf_image& image, const ImageInfo& info, const std::string* encoded, size_t index, const char* input_path, const char* output_path, const Settings& settings);
+int getImageErrorCount(); // copycd:: writeImage 가 이 스레드에서 지금까지 잃은(읽기·압축·저장 실패) 이미지 수
 void writeTexture(std::string& json, const cgltf_texture& texture, const ImageInfo* info, cgltf_data* data, const Settings& settings);
 void writeMeshAttributes(std::string& json, std::vector<BufferView>& views, std::string& json_accessors, size_t& accr_offset, const Mesh& mesh, int target, const QuantizationPosition& qp, const QuantizationTexture& qt, const Settings& settings);
 size_t writeMeshIndices(std::vector<BufferView>& views, std::string& json_accessors, size_t& accr_offset, const std::vector<unsigned int>& indices, cgltf_primitive_type type, const Settings& settings);
@@ -441,6 +463,8 @@ void writeLight(std::string& json, const cgltf_light& light);
 void writeArray(std::string& json, const char* name, const std::string& contents);
 void writeExtensions(std::string& json, const ExtensionInfo* extensions, size_t count);
 void writeExtras(std::string& json, const cgltf_extras& extras);
+void writeMetadata(std::string& json, const Metadata& metadata, size_t view_offset);
+void writeMetadataViews(std::string& json, std::string& bin, const Metadata& metadata);
 void writeScene(std::string& json, const cgltf_scene& scene, const std::string& roots, const Settings& settings);
 
 /**

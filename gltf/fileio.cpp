@@ -5,10 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <atomic>
+
 #ifdef _WIN32
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
+
+#ifndef __wasi__
+// copycd:: folder mode encodes textures of several files at once in one process, so process id alone is not unique;
+//          files used to overwrite and delete each other's temporary images
+static std::atomic<unsigned int> gTempCounter(0);
 #endif
 
 std::string getTempPrefix()
@@ -18,12 +26,14 @@ std::string getTempPrefix()
 	std::string path = temp_dir ? temp_dir : ".";
 	path += "\\gltfpack-temp";
 	path += std::to_string(_getpid());
+	path += "-" + std::to_string(gTempCounter++);
 	return path;
 #elif defined(__wasi__)
 	return "gltfpack-temp";
 #else
 	std::string path = "/tmp/gltfpack-temp";
 	path += std::to_string(getpid());
+	path += "-" + std::to_string(gTempCounter++);
 	return path;
 #endif
 }

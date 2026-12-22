@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 
@@ -20,7 +21,7 @@
 #include "../src/meshoptimizer.h"
 
 // copycd::. need to change when programe is changed.
-auto programVersion = "5.2612.21";
+auto programVersion = "5.2612.22";
 
 std::string getVersion()
 {
@@ -392,7 +393,7 @@ static bool sameQuantization(const QuantizationTexture& lhs, const QuantizationT
 	       lhs.bits == rhs.bits && lhs.normalized == rhs.normalized;
 }
 
-static size_t process(cgltf_data* data, const char* input_path, const char* output_path, const char* report_path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const Settings& settings, std::string& json, std::string& bin, std::string& fallback, size_t& fallback_size, const char* meshopt_ext)
+static size_t process(cgltf_data* data, const char* input_path, const char* output_path, const char* report_path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const Settings& settings, std::string& json, std::string& bin, std::string& fallback, size_t& fallback_size, const char* meshopt_ext, const Metadata& metadata)
 {
 	if (settings.verbose)
 	{
@@ -536,6 +537,7 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 	bool ext_texture_webp = false;
 	bool ext_splatting = false;
 	bool ext_quantization = false;
+	bool ext_mesh_features = false; // copycd::
 
 	size_t accr_offset = 0;
 	size_t node_offset = 0;
@@ -736,9 +738,13 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 				append(json_meshes, size_t(mi.remap));
 			}
 
+			// copycd:: EXT_mesh_features(-kf)와 같은 extensions 안에 써야 해서, 여닫는 괄호를 밖으로 뺌
+			if (prim.variants.size() || prim.features)
+				append(json_meshes, ",\"extensions\":{");
+
 			if (prim.variants.size())
 			{
-				append(json_meshes, ",\"extensions\":{\"KHR_materials_variants\":{\"mappings\":[");
+				append(json_meshes, "\"KHR_materials_variants\":{\"mappings\":[");
 
 				for (size_t j = 0; j < prim.variants.size(); ++j)
 				{
@@ -754,8 +760,19 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 					append(json_meshes, "]}");
 				}
 
-				append(json_meshes, "]}}");
+				append(json_meshes, "]}");
 			}
+
+			if (prim.features)
+			{
+				comma(json_meshes);
+				append(json_meshes, "\"EXT_mesh_features\":");
+				appendJson(json_meshes, prim.features);
+				ext_mesh_features = true;
+			}
+
+			if (prim.variants.size() || prim.features)
+				append(json_meshes, "}");
 
 			if (settings.keep_extras)
 				writeExtras(json_meshes, prim.extras);
@@ -968,13 +985,19 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 	    {"KHR_gaussian_splatting", ext_splatting, true},
 	    {"EXT_texture_webp", (!json_textures.empty() && settings.texture_webp) || ext_texture_webp, true},
 	    {"EXT_mesh_gpu_instancing", ext_instancing, true},
+	    // copycd:: -kf
+	    {"EXT_mesh_features", ext_mesh_features, false},
+	    {"EXT_structural_metadata", !metadata.json.empty(), false},
 	};
 
 	for (size_t i = 0; i < data->extensions_required_count; ++i)
 	{
 		const char* ext = data->extensions_required[i];
 
-		if (!isExtensionSupported(extensions, sizeof(extensions) / sizeof(extensions[0]), ext) && strstr(ext, "_meshopt_compression") == NULL)
+		// copycd:: -kf 가 없으면 위 표에 있어도 쓰지 않고 버리므로 알려야 함
+		bool dropped = !settings.keep_features && (strcmp(ext, "EXT_mesh_features") == 0 || strcmp(ext, "EXT_structural_metadata") == 0);
+
+		if (dropped || (!isExtensionSupported(extensions, sizeof(extensions) / sizeof(extensions[0]), ext) && strstr(ext, "_meshopt_compression") == NULL))
 			fprintf(stderr, "Warning: required extension %s is not supported and will be skipped\n", ext);
 	}
 
@@ -985,6 +1008,13 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 
 	std::string json_views;
 	finalizeBufferViews(json_views, views, bin, settings.fallback ? &fallback : NULL, fallback_size, meshopt_ext, settings.compresskhr ? (settings.compressmore ? 3 : 2) : 0);
+
+	// copycd:: 속성 표의 bufferView 는 맨 뒤에 붙임. 그래서 첫 번호가 views.size() 임
+	if (!metadata.json.empty())
+	{
+		writeMetadata(json_extensions, metadata, views.size());
+		writeMetadataViews(json_views, bin, metadata);
+	}
 
 	writeArray(json, "bufferViews", json_views);
 	writeArray(json, "accessors", json_accessors);
@@ -1115,6 +1145,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	cgltf_data* data = NULL;
 	std::vector<Mesh> meshes;
 	std::vector<Animation> animations;
+	Metadata metadata; // copycd:: -kf
 
 	std::string iext = getExtension(input);
 	std::string oext = output ? getExtension(output) : "";
@@ -1131,7 +1162,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	if (iext == ".gltf" || iext == ".glb")
 	{
 		const char* error = NULL;
-		data = parseGltf(input, meshes, animations, &error);
+		data = parseGltf(input, meshes, animations, &error, settings.keep_features ? &metadata : NULL);
 
 		if (error)
 		{
@@ -1237,7 +1268,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	size_t fallback_size = 0;
 
 	json += '{';
-	size_t bufferspec_pos = process(data, input, output, report, meshes, animations, settings, json, bin, fallback, fallback_size, meshopt_ext);
+	size_t bufferspec_pos = process(data, input, output, report, meshes, animations, settings, json, bin, fallback, fallback_size, meshopt_ext, metadata);
 	json += '}';
 
 	cgltf_free(data);
@@ -1469,7 +1500,30 @@ static bool checkModuleName()
 //          파일 하나를 처리하는 시간(1ms 안팎)보다 훨씬 커서 넣음.
 //          결과는 -o 폴더의 같은 상대 경로에 씀. 임시 파일에 다 쓴 뒤 이름을 바꾸므로 -i 와 -o 가 같아도 됨(제자리 처리).
 //          gltfpack() 은 전역 상태를 바꾸지 않아 여러 스레드에서 동시에 불러도 됨(텍스처 스레드는 gltfMain 에서 1개로 고정).
+//          목록 모드(-i 에 .json 파일을 줌)는 폴더를 뒤지는 대신 json 에 적힌 .glb 만 같은 방법으로 처리함.
+//          한 3D Tiles 안에서 타일마다 옵션을 다르게 줄 때(마지막 레벨만 다르게 압축 등) 목록을 나눠 부름.
+//          json 은 경로 문자열의 배열이고(["0/0.glb", "1/2.glb"]), 경로는 그 json 파일이 있는 폴더 기준 상대 경로임.
 static const char* const kFolderTempSuffix = ".gltfpack-tmp.glb";
+
+// Windows 의 파일 함수는 260자(폴더 만들기는 248자)가 넘는 경로를 못 다룸. 임시 이름은 결과 이름보다 17자 길어서,
+// 파일 하나씩 처리할 때는 되던 경로가 폴더·목록 모드에서는 안 될 수 있음. 앞에 "\\?\" 를 붙이면 이 제한이 없음.
+// path 는 lexically_normal 을 거친 전체 경로여야 함("\\?\" 뒤에서는 '/' 와 ".." 을 풀어 주지 않음).
+static std::filesystem::path longPath(const std::filesystem::path& path)
+{
+#ifdef _WIN32
+	const std::wstring& text = path.native();
+
+	// 보통 길이의 경로는 그대로 둠.
+	if (text.size() >= 240 && text.compare(0, 4, L"\\\\?\\") != 0)
+	{
+		if (text.compare(0, 2, L"\\\\") == 0)
+			return std::filesystem::path(L"\\\\?\\UNC" + text.substr(1)); // \\서버\공유 -> \\?\UNC\서버\공유
+
+		return std::filesystem::path(L"\\\\?\\" + text);
+	}
+#endif
+	return path;
+}
 
 template <typename String>
 static String lowerAscii(String text)
@@ -1499,9 +1553,62 @@ static bool isFolderInputFile(const std::filesystem::path& path)
 	return endsWith(name, std::filesystem::path(".glb").native());
 }
 
-static int gltfpackFolder(const char* input, const char* output, const Settings& settings, int jobs)
+// 목록 모드의 입력을 읽음. 잘못된 경로가 하나라도 있으면 아무 파일도 건드리지 않게 false 를 돌려줌.
+// 없는 파일은 여기서 보지 않음(폴더 모드에서 못 읽는 파일처럼, 처리할 때 그 파일만 실패로 셈).
+static bool readFileList(const char* input, std::vector<std::filesystem::path>& files)
 {
 	namespace fs = std::filesystem;
+
+	std::vector<std::string> paths;
+	const char* error = NULL;
+
+	std::error_code ec;
+	fs::path fullPath = fs::absolute(fs::path(input), ec).lexically_normal();
+
+	if (!parseFileList(ec ? input : longPath(fullPath).string().c_str(), paths, &error))
+	{
+		fprintf(stderr, "Error loading %s: %s\n", input, error);
+		return false;
+	}
+
+	std::set<fs::path::string_type> known;
+
+	for (size_t i = 0; i < paths.size(); ++i)
+	{
+		// json 은 UTF-8 임(프로세스의 코드 페이지와 상관없이).
+		fs::path path = fs::path(reinterpret_cast<const char8_t*>(paths[i].c_str())).lexically_normal();
+
+		// 결과를 -o 폴더의 같은 상대 경로에 쓰므로, json 이 있는 폴더 밖을 가리키면 쓸 곳이 -o 밖이 됨.
+		if (path.empty() || path.has_root_path() || *path.begin() == fs::path(".."))
+		{
+			fprintf(stderr, "Error loading %s: \"%s\" is not a relative path inside the folder of this file\n", input, paths[i].c_str());
+			return false;
+		}
+
+		if (!isFolderInputFile(path))
+		{
+			fprintf(stderr, "Error loading %s: \"%s\" is not a .glb file\n", input, paths[i].c_str());
+			return false;
+		}
+
+		// 두 번 적힌 파일은 한 번만 처리함(두 스레드가 같은 파일을 동시에 고치거나 두 번 압축하지 않게).
+#ifdef _WIN32
+		bool added = known.insert(lowerAscii(path.native())).second;
+#else
+		bool added = known.insert(path.native()).second;
+#endif
+		if (added)
+			files.push_back(path);
+	}
+
+	return true;
+}
+
+static int gltfpackFolder(const char* input, bool list, const char* output, const Settings& settings, int jobs)
+{
+	namespace fs = std::filesystem;
+
+	const char* label = list ? "List" : "Folder";
 
 	try
 	{
@@ -1516,11 +1623,21 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 
 		if (fs::exists(outRoot, ec) && !fs::is_directory(outRoot, ec))
 		{
-			fprintf(stderr, "Error: output %s must be a folder when the input is a folder\n", output);
+			fprintf(stderr, "Error: output %s must be a folder when the input is a folder or a list\n", output);
 			return 4;
 		}
 
-		fs::create_directories(outRoot, ec);
+		std::vector<fs::path> files; // inRoot 기준 상대 경로
+
+		if (list)
+		{
+			inRoot = inRoot.parent_path();
+
+			if (!readFileList(input, files))
+				return 2;
+		}
+
+		fs::create_directories(longPath(outRoot), ec);
 		if (ec)
 		{
 			fprintf(stderr, "Error creating folder %s: %s\n", output, ec.message().c_str());
@@ -1531,10 +1648,11 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 		fs::path outRelative = outRoot.lexically_relative(inRoot);
 		bool skipOutRoot = !outRelative.empty() && outRelative != fs::path(".") && *outRelative.begin() != fs::path("..");
 
-		std::vector<fs::path> files; // inRoot 기준 상대 경로
-
-		fs::recursive_directory_iterator it(inRoot, fs::directory_options::skip_permission_denied, ec);
+		fs::recursive_directory_iterator it;
 		fs::recursive_directory_iterator end;
+
+		if (!list)
+			it = fs::recursive_directory_iterator(inRoot, fs::directory_options::skip_permission_denied, ec);
 
 		while (!ec && it != end)
 		{
@@ -1561,7 +1679,7 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 
 		if (files.empty())
 		{
-			printf("Folder: no .glb files in %s\n", input);
+			printf("%s: no .glb files in %s\n", label, input);
 			return 0;
 		}
 
@@ -1578,7 +1696,7 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 
 		for (size_t i = 0; i < folders.size(); ++i)
 		{
-			fs::create_directories(outRoot / folders[i], ec);
+			fs::create_directories(longPath(outRoot / folders[i]), ec);
 			if (ec)
 			{
 				fprintf(stderr, "Error creating folder %s: %s\n", (outRoot / folders[i]).string().c_str(), ec.message().c_str());
@@ -1592,7 +1710,7 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 		if (threads > files.size())
 			threads = unsigned(files.size());
 
-		printf("Folder: %d files, %d threads\n", int(files.size()), int(threads));
+		printf("%s: %d files, %d threads\n", label, int(files.size()), int(threads));
 		fflush(stdout);
 
 		std::atomic<size_t> next(0);
@@ -1610,19 +1728,31 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 					break;
 
 				bool ok = false;
-				std::string source, temp;
+				std::string source;
+				fs::path temp;
 
 				try
 				{
 					fs::path target = outRoot / files[index];
 					source = (inRoot / files[index]).string();
-					temp = target.string() + kFolderTempSuffix;
+					temp = target;
+					temp += kFolderTempSuffix;
+					temp = longPath(temp);
 
-					if (gltfpack(source.c_str(), temp.c_str(), NULL, settings) == 0)
+					int imageErrors = getImageErrorCount();
+
+					if (gltfpack(longPath(inRoot / files[index]).string().c_str(), temp.string().c_str(), NULL, settings) != 0)
+						; // 이유는 gltfpack 이 이미 찍음
+					else if (getImageErrorCount() != imageErrors)
+					{
+						// 텍스처를 잃은 결과임. 제자리 압축이면 원본까지 잃게 되므로 저장하지 않음.
+						fprintf(stderr, "Error: textures of %s can not be processed\n", source.c_str());
+					}
+					else
 					{
 						// 다 쓴 임시 파일로 바꿔치움(같은 이름이 있으면 덮어씀).
 						std::error_code renameError;
-						fs::rename(fs::path(temp), target, renameError);
+						fs::rename(temp, longPath(target), renameError);
 
 						if (renameError)
 							fprintf(stderr, "Error saving %s: %s\n", target.string().c_str(), renameError.message().c_str());
@@ -1644,7 +1774,7 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 					if (!temp.empty())
 					{
 						std::error_code removeError;
-						fs::remove(fs::path(temp), removeError);
+						fs::remove(temp, removeError);
 					}
 
 					failed.fetch_add(1);
@@ -1662,7 +1792,12 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 				if (percent > last)
 				{
 					std::lock_guard<std::mutex> lock(printMutex);
-					printf("Folder progress: %d/%d\n", int(count), int(files.size()));
+					// failed 를 done 보다 먼저 늘리므로, 끝난 count 개 안의 실패는 모두 들어 있음.
+					size_t failures = failed.load();
+					printf("%s progress: %d/%d", label, int(count), int(files.size()));
+					if (failures)
+						printf(", %d failed", int(failures));
+					printf("\n");
 					fflush(stdout);
 				}
 			}
@@ -1684,14 +1819,14 @@ static int gltfpackFolder(const char* input, const char* output, const Settings&
 		for (size_t i = 0; i < pool.size(); ++i)
 			pool[i].join();
 
-		printf("Folder done: %d ok, %d failed\n", int(files.size() - failed.load()), int(failed.load()));
+		printf("%s done: %d ok, %d failed\n", label, int(files.size() - failed.load()), int(failed.load()));
 		fflush(stdout);
 
 		return failed.load() ? 5 : 0;
 	}
 	catch (const std::exception& e)
 	{
-		fprintf(stderr, "Error processing folder %s: %s\n", input, e.what());
+		fprintf(stderr, "Error processing %s: %s\n", input, e.what());
 		return 2;
 	}
 }
@@ -1720,7 +1855,7 @@ int gltfMain(int argc, char** argv)
 	const char* input = NULL;
 	const char* output = NULL;
 	const char* report = NULL;
-	int folder_jobs = 0; // copycd:: 폴더 모드에서 동시에 처리할 파일 수(0 = CPU 수)
+	int folder_jobs = 0; // copycd:: 폴더·목록 모드에서 동시에 처리할 파일 수(0 = CPU 수)
 	bool help = false;
 	bool test = false;
 	bool require_texc = false;
@@ -1817,6 +1952,11 @@ int gltfMain(int argc, char** argv)
 		else if (strcmp(arg, "-kv") == 0)
 		{
 			settings.keep_attributes = true;
+		}
+		// copycd:: 3D Tiles 1.1 의 객체 속성 유지
+		else if (strcmp(arg, "-kf") == 0)
+		{
+			settings.keep_features = true;
 		}
 		else if (strcmp(arg, "-mdd") == 0)
 		{
@@ -2077,10 +2217,11 @@ int gltfMain(int argc, char** argv)
 			fprintf(stderr, "\t-i file: input file to process, .gltf/.glb/.obj/.ply\n");
 			// copycd::
 			fprintf(stderr, "\t-i folder: process every .glb in the folder and its subfolders; -o is then a folder (it can be the same folder)\n");
+			fprintf(stderr, "\t-i list.json: process only the .glb files in the list, a JSON array of paths relative to the folder of list.json; -o is then a folder (it can be the same folder)\n");
 			fprintf(stderr, "\t-o file: output file path, .gltf/.glb\n");
 			fprintf(stderr, "\t-c: produce compressed gltf/glb files (-cc/-cz for higher compression ratio)\n");
 			// copycd::
-			fprintf(stderr, "\t-j N: process N files at once when the input is a folder (default: number of CPUs)\n");
+			fprintf(stderr, "\t-j N: process N files at once when the input is a folder or a list (default: number of CPUs)\n");
 			fprintf(stderr, "\nTextures:\n");
 			fprintf(stderr, "\t-tc: convert all textures to KTX2 with BasisU supercompression\n");
 			fprintf(stderr, "\t-tu: use UASTC when encoding textures (much higher quality and much larger size)\n");
@@ -2135,6 +2276,7 @@ int gltfMain(int argc, char** argv)
 			fprintf(stderr, "\t-kn: keep named nodes and meshes attached to named nodes so that named nodes can be transformed externally\n");
 			fprintf(stderr, "\t-km: keep named materials and disable named material merging\n");
 			fprintf(stderr, "\t-ke: keep extras data\n");
+			fprintf(stderr, "\t-kf: keep 3D Tiles feature properties (EXT_mesh_features and property tables in EXT_structural_metadata)\n");
 			fprintf(stderr, "\t-mm: merge instances of the same mesh together when possible\n");
 			fprintf(stderr, "\t-mi: use EXT_mesh_gpu_instancing when serializing multiple mesh instances\n");
 			fprintf(stderr, "\nMiscellaneous:\n");
@@ -2152,6 +2294,7 @@ int gltfMain(int argc, char** argv)
 			fprintf(stderr, "\t-i file: input file to process, .gltf/.glb/.obj/.ply\n");
 			// copycd::
 			fprintf(stderr, "\t-i folder: process every .glb in the folder and its subfolders; -o is then a folder (it can be the same folder)\n");
+			fprintf(stderr, "\t-i list.json: process only the .glb files in the list, a JSON array of paths relative to the folder of list.json; -o is then a folder (it can be the same folder)\n");
 			fprintf(stderr, "\t-o file: output file path, .gltf/.glb\n");
 			fprintf(stderr, "\t-c: produce compressed gltf/glb files (-cc/-cz for higher compression ratio)\n");
 			fprintf(stderr, "\t-tc: convert all textures to KTX2 with BasisU supercompression\n");
@@ -2199,17 +2342,18 @@ int gltfMain(int argc, char** argv)
 	if (settings.keep_nodes && (settings.mesh_merge || settings.mesh_instancing))
 		fprintf(stderr, "Warning: option -kn disables mesh merge (-mm) and mesh instancing (-mi) optimizations\n");
 
-	// copycd:: 폴더 모드. -i 가 폴더면 그 아래 .glb 를 모두 처리함(gltfpackFolder).
+	// copycd:: 폴더 모드와 목록 모드(gltfpackFolder). -i 가 폴더면 그 아래 .glb 를 모두, .json 파일이면 거기 적힌 .glb 만 처리함.
 	std::error_code folderError;
-	if (std::filesystem::is_directory(std::filesystem::path(input), folderError))
+	bool folder = std::filesystem::is_directory(std::filesystem::path(input), folderError);
+	if (folder || getExtension(input) == ".json")
 	{
 		if (report)
 		{
-			fprintf(stderr, "Option -r can not be used with a folder input\n");
+			fprintf(stderr, "Option -r can not be used with a folder or a list input\n");
 			return 1;
 		}
 
-		return gltfpackFolder(input, output, settings, folder_jobs);
+		return gltfpackFolder(input, /* list= */ !folder, output, settings, folder_jobs);
 	}
 
 	return gltfpack(input, output, report, settings);
@@ -2298,7 +2442,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* buffer, size_t size)
 
 	std::string json, bin, fallback;
 	size_t fallback_size = 0;
-	process(data, NULL, NULL, NULL, meshes, animations, settings, json, bin, fallback, fallback_size, "KHR_meshopt_compression");
+	process(data, NULL, NULL, NULL, meshes, animations, settings, json, bin, fallback, fallback_size, "KHR_meshopt_compression", Metadata());
 
 	cgltf_free(data);
 

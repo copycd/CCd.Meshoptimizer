@@ -155,7 +155,7 @@ static bool isIdAttribute(const char* name)
 	       strncmp(name, "_FEATURE_ID_", 12) == 0;
 }
 
-static void parseMeshesGltf(cgltf_data* data, std::vector<Mesh>& meshes, std::vector<std::pair<size_t, size_t> >& mesh_remap)
+static void parseMeshesGltf(cgltf_data* data, std::vector<Mesh>& meshes, std::vector<std::pair<size_t, size_t> >& mesh_remap, bool keep_features)
 {
 	size_t total_primitives = 0;
 
@@ -268,6 +268,16 @@ static void parseMeshesGltf(cgltf_data* data, std::vector<Mesh>& meshes, std::ve
 					for (size_t i = 0; i < s.data.size(); ++i)
 						s.data[i].f[3] = 1.0f;
 				}
+			}
+
+			// copycd:: needs to happen after attributes are parsed, since it refers to _FEATURE_ID_n
+			if (keep_features)
+			{
+				const char* error = NULL;
+				result.features = parseMeshFeatures(primitive, result, &error);
+
+				if (error)
+					fprintf(stderr, "Warning: ignoring EXT_mesh_features in primitive %d of mesh %d because %s\n", int(pi), int(mi), error);
 			}
 
 			for (size_t ti = 0; ti < primitive.targets_count; ++ti)
@@ -626,7 +636,7 @@ static cgltf_result decompressMeshopt(cgltf_data* data)
 	return cgltf_result_success;
 }
 
-static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
+static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata)
 {
 	*error = NULL;
 
@@ -636,6 +646,8 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 		*error = "file requires Draco mesh compression support";
 	else if (needsDummyBuffers(data))
 		*error = "buffer has no data";
+	else if (metadata && !parseMetadata(data, *metadata)) // copycd:: losing the tables silently is worse than failing; also, this needs buffers that are freed below
+		*error = "invalid EXT_structural_metadata";
 
 	if (*error)
 	{
@@ -650,7 +662,7 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 
 	std::vector<std::pair<size_t, size_t> > mesh_remap;
 
-	parseMeshesGltf(data, meshes, mesh_remap);
+	parseMeshesGltf(data, meshes, mesh_remap, metadata != NULL);
 	parseMeshNodesGltf(data, meshes, mesh_remap);
 	parseAnimationsGltf(data, animations);
 
@@ -662,7 +674,7 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 	return data;
 }
 
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata)
 {
 	cgltf_data* data = NULL;
 
@@ -676,7 +688,7 @@ cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<A
 	result = (result == cgltf_result_success) ? cgltf_validate(data) : result;
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error);
+	return parseGltf(data, result, meshes, animations, error, metadata);
 }
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
@@ -692,7 +704,7 @@ cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes,
 	result = (result == cgltf_result_success) ? cgltf_validate(data) : result;
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error);
+	return parseGltf(data, result, meshes, animations, error, NULL);
 }
 
 bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs)
@@ -701,4 +713,13 @@ bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs)
 		return strcmp(lhs.data, rhs.data) == 0;
 	else
 		return lhs.data == rhs.data;
+}
+
+// copycd::
+bool areFeaturesEqual(const Mesh& lhs, const Mesh& rhs)
+{
+	if (lhs.features && rhs.features)
+		return strcmp(lhs.features, rhs.features) == 0;
+	else
+		return lhs.features == rhs.features;
 }

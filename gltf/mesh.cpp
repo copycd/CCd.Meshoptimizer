@@ -258,6 +258,10 @@ static bool canMergeMeshes(const Mesh& lhs, const Mesh& rhs, const Settings& set
 	if (settings.keep_extras && !areExtrasEqual(lhs.extras, rhs.extras))
 		return false;
 
+	// copycd:: feature ids of these meshes refer to different property tables; always equal without -kf
+	if (!areFeaturesEqual(lhs, rhs))
+		return false;
+
 	for (size_t i = 0; i < lhs.streams.size(); ++i)
 		if (lhs.streams[i].type != rhs.streams[i].type || lhs.streams[i].index != rhs.streams[i].index || lhs.streams[i].target != rhs.streams[i].target)
 			return false;
@@ -410,7 +414,7 @@ void dedupMeshes(std::vector<Mesh>& meshes, const Settings& settings)
 			if (!canDedupMesh(mesh, settings))
 				continue;
 
-			if (mesh.scene != target.scene || mesh.material != target.material || mesh.skin != target.skin)
+			if (mesh.scene != target.scene || mesh.material != target.material || mesh.skin != target.skin || !areFeaturesEqual(mesh, target))
 			{
 				// mark both meshes as having duplicate geometry; we don't use this in dedupMeshes but it's useful later in the pipeline
 				target.geometry_duplicate = true;

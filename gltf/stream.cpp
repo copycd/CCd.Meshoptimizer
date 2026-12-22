@@ -730,6 +730,12 @@ StreamFormat writeVertexStream(std::string& bin, const Stream& stream, const Qua
 	else if (stream.type == cgltf_attribute_type_batchid ||
 	         stream.type == cgltf_attribute_type_featureid )
 	{
+		// copycd:: ids above 65535 don't fit into ushort and would wrap around to ids of other objects; glTF doesn't allow uint
+		//          for vertex attributes, but float is exact up to 2^24
+		for (size_t i = 0; i < stream.data.size(); ++i)
+			if (stream.data[i].f[0] > 65535.f)
+				return writeVertexStreamRaw(bin, stream, cgltf_type_scalar, 1);
+
 		//int components = 1;
 		// copycd::. first of all, let's save original data.
 		// TODO.later, need to implement compress or quantize.
