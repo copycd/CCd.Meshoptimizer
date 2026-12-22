@@ -28,9 +28,9 @@ std::string getVersion()
 	char result[32];
 	// copycd:: windows에서 컴파일에러나서.
 #ifdef _WIN32
-	sprintf_s(result, sizeof(result), "%d.%d.2610", MESHOPTIMIZER_VERSION / 1000, (MESHOPTIMIZER_VERSION % 1000) / 10);
+	sprintf_s(result, sizeof(result), "%d.%d.2612", MESHOPTIMIZER_VERSION / 1000, (MESHOPTIMIZER_VERSION % 1000) / 10);
 #else
-	snprintf(result, sizeof(result), "%d.%d.2610", MESHOPTIMIZER_VERSION / 1000, (MESHOPTIMIZER_VERSION % 1000) / 10);
+	snprintf(result, sizeof(result), "%d.%d.2612", MESHOPTIMIZER_VERSION / 1000, (MESHOPTIMIZER_VERSION % 1000) / 10);
 #endif
 	return result;
 }
@@ -1453,7 +1453,9 @@ void applySetting(T (&data)[TextureKind__Count], T value, unsigned int mask = ~0
 // copycd:: module name validation
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <unistd.h>
 #else
+#include <io.h>
 #include <windows.h>
 #endif
 
@@ -1525,6 +1527,15 @@ static std::filesystem::path longPath(const std::filesystem::path& path)
 	return path;
 }
 
+static bool isConsole(FILE* file)
+{
+#ifdef _WIN32
+	return _isatty(_fileno(file)) != 0;
+#else
+	return isatty(fileno(file)) != 0;
+#endif
+}
+
 template <typename String>
 static String lowerAscii(String text)
 {
@@ -1553,9 +1564,10 @@ static bool isFolderInputFile(const std::filesystem::path& path)
 	return endsWith(name, std::filesystem::path(".glb").native());
 }
 
-// 목록 모드의 입력을 읽음. 잘못된 경로가 하나라도 있으면 아무 파일도 건드리지 않게 false 를 돌려줌.
+// 목록 모드의 입력을 읽음. numbers 는 files 와 짝이 되는 json 배열 안의 순번(0부터).
+// 잘못된 경로가 하나라도 있으면 아무 파일도 건드리지 않게 false 를 돌려줌.
 // 없는 파일은 여기서 보지 않음(폴더 모드에서 못 읽는 파일처럼, 처리할 때 그 파일만 실패로 셈).
-static bool readFileList(const char* input, std::vector<std::filesystem::path>& files)
+static bool readFileList(const char* input, std::vector<std::filesystem::path>& files, std::vector<size_t>& numbers)
 {
 	namespace fs = std::filesystem;
 
@@ -1598,7 +1610,10 @@ static bool readFileList(const char* input, std::vector<std::filesystem::path>& 
 		bool added = known.insert(path.native()).second;
 #endif
 		if (added)
+		{
 			files.push_back(path);
+			numbers.push_back(i);
+		}
 	}
 
 	return true;
@@ -1628,12 +1643,13 @@ static int gltfpackFolder(const char* input, bool list, const char* output, cons
 		}
 
 		std::vector<fs::path> files; // inRoot 기준 상대 경로
+		std::vector<size_t> numbers; // 목록 모드: files 와 짝이 되는 목록 안의 순번
 
 		if (list)
 		{
 			inRoot = inRoot.parent_path();
 
-			if (!readFileList(input, files))
+			if (!readFileList(input, files, numbers))
 				return 2;
 		}
 
@@ -1683,7 +1699,9 @@ static int gltfpackFolder(const char* input, bool list, const char* output, cons
 			return 0;
 		}
 
-		std::sort(files.begin(), files.end());
+		// 목록은 적힌 차례대로 처리함(numbers 와 짝이 맞고, 부르는 쪽이 어디까지 처리했는지 알 수 있게).
+		if (!list)
+			std::sort(files.begin(), files.end());
 
 		// 출력 하위 폴더를 먼저 다 만듦(여러 스레드가 같은 폴더를 동시에 만들지 않게).
 		std::vector<fs::path> folders;
@@ -1718,6 +1736,10 @@ static int gltfpackFolder(const char* input, bool list, const char* output, cons
 		std::atomic<size_t> failed(0);
 		std::atomic<int> printedPercent(0);
 		std::mutex printMutex;
+
+		// 목록 모드는 파일이 끝날 때마다 그 순번을 알려 줌. 부르는 프로그램은 gltfpack 이 중간에 죽어도 이것으로 남은 파일을 이어서 처리할 수 있음.
+		// 사람이 보는 콘솔 창에는 찍지 않음(1% 마다 나오는 진행 줄로 충분함).
+		bool printItems = list && !isConsole(stdout);
 
 		auto work = [&]()
 		{
@@ -1779,6 +1801,13 @@ static int gltfpackFolder(const char* input, bool list, const char* output, cons
 
 					failed.fetch_add(1);
 					fprintf(stderr, "Failed: %s\n", source.c_str());
+				}
+
+				if (printItems)
+				{
+					std::lock_guard<std::mutex> lock(printMutex);
+					printf("List item %d: %s\n", int(numbers[index]), ok ? "ok" : "failed");
+					fflush(stdout);
 				}
 
 				// 1% 넘어갈 때마다 진행 줄을 찍음.

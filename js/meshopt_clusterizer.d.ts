@@ -1,5 +1,5 @@
 // This file is part of meshoptimizer library and is distributed under the terms of MIT License.
-// Copyright (C) 2016-2026, by Arseny Kapoulkine (arseny.kapoulkine@gmail.com)
+// Copyright (C) 2016-2026, by Arseny Kapoulkine
 
 export class Bounds {
 	centerX: number;
@@ -66,4 +66,11 @@ export const MeshoptClusterizer: {
 	computeClusterBounds: (indices: Uint32Array, vertex_positions: Float32Array, vertex_positions_stride: number) => Bounds;
 	computeMeshletBounds: (buffers: MeshletBuffers, vertex_positions: Float32Array, vertex_positions_stride: number) => Bounds[];
 	computeSphereBounds: (positions: Float32Array, positions_stride: number, radii?: Float32Array, radii_stride?: number) => Bounds;
+
+	partitionClusters: (
+		cluster_indices: Uint32Array[],
+		vertex_positions: Float32Array | null,
+		vertex_positions_stride: number,
+		target_size: number
+	) => [Uint32Array, number];
 };

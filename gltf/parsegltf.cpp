@@ -636,6 +636,54 @@ static cgltf_result decompressMeshopt(cgltf_data* data)
 	return cgltf_result_success;
 }
 
+static bool areIndicesValid(const cgltf_accessor& indices, size_t limit)
+{
+	for (size_t i = 0; i < indices.count; ++i)
+		if (cgltf_accessor_read_index(&indices, i) >= limit)
+			return false;
+
+	return true;
+}
+
+// copycd:: cgltf_validate checks index values in the data of the buffer, so it doesn't see the values that were just decompressed.
+//          out of range values from a damaged file used to access memory outside of vertex arrays, which crashed gltfpack or produced garbage
+static cgltf_result validateDecompressedIndices(const cgltf_data* data)
+{
+	for (size_t i = 0; i < data->accessors_count; ++i)
+	{
+		const cgltf_accessor& accessor = data->accessors[i];
+
+		if (accessor.is_sparse && accessor.sparse.indices_buffer_view->data)
+		{
+			cgltf_accessor indices = {};
+			indices.component_type = accessor.sparse.indices_component_type;
+			indices.type = cgltf_type_scalar;
+			indices.offset = accessor.sparse.indices_byte_offset;
+			indices.count = accessor.sparse.count;
+			indices.stride = cgltf_component_size(indices.component_type);
+			indices.buffer_view = accessor.sparse.indices_buffer_view;
+
+			if (!areIndicesValid(indices, accessor.count))
+				return cgltf_result_data_too_short;
+		}
+	}
+
+	for (size_t i = 0; i < data->meshes_count; ++i)
+	{
+		for (size_t j = 0; j < data->meshes[i].primitives_count; ++j)
+		{
+			const cgltf_primitive& primitive = data->meshes[i].primitives[j];
+			const cgltf_accessor* indices = primitive.indices;
+
+			// cgltf_validate makes sure that there is at least one attribute and that all of them have the same count
+			if (indices && indices->buffer_view && indices->buffer_view->data && !areIndicesValid(*indices, primitive.attributes[0].data->count))
+				return cgltf_result_data_too_short;
+		}
+	}
+
+	return cgltf_result_success;
+}
+
 static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata)
 {
 	*error = NULL;
@@ -687,6 +735,7 @@ cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<A
 	result = (result == cgltf_result_success) ? cgltf_load_buffers(&options, data, path) : result;
 	result = (result == cgltf_result_success) ? cgltf_validate(data) : result;
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
+	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
 	return parseGltf(data, result, meshes, animations, error, metadata);
 }
@@ -703,6 +752,7 @@ cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes,
 	result = (result == cgltf_result_success) ? cgltf_load_buffers(&options, data, NULL) : result;
 	result = (result == cgltf_result_success) ? cgltf_validate(data) : result;
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
+	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
 	return parseGltf(data, result, meshes, animations, error, NULL);
 }
