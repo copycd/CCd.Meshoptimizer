@@ -75,12 +75,12 @@ struct Mesh
 
 	std::vector<cgltf_material_mapping> variants;
 
-	const char* features; // copycd:: EXT_mesh_features 의 JSON 원문(cgltf 가 들고 있음). -kf 가 아니면 NULL
+	const char* features; // copycd:: EXT_mesh_features 의 JSON 원문(cgltf 가 들고 있음). -kf 가 아니고 곡면 표시도 없으면 NULL
 
 	float quality;
 };
 
-// copycd:: EXT_structural_metadata(3D Tiles 속성 표). -kf 일 때만 채움.
+// copycd:: EXT_structural_metadata(3D Tiles 속성 표). -kf 면 모든 속성, 아니면 곡면 표시(ccdCurve)만 채움.
 //          표는 bufferView 번호로 데이터를 가리키는데 새로 쓸 때 번호와 자리가 모두 바뀌므로,
 //          바이트는 따로 들고 있고 JSON 에는 번호가 들어갈 자리만 기억해 둠.
 struct Metadata
@@ -346,7 +346,7 @@ bool writeFile(const char* path, const std::string& data);
 void removeFile(const char* path);
 
 cgltf_data* parseObj(const char* path, std::vector<Mesh>& meshes, const char** error);
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata = NULL);
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata = NULL, bool keep_features = false);
 cgltf_data* parseSplats(const char* path, std::vector<Mesh>& meshes, const char** error);
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error);
@@ -356,9 +356,10 @@ bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs);
 // copycd:: 목록 모드의 목록 파일(경로 문자열의 JSON 배열)을 읽음.
 bool parseFileList(const char* path, std::vector<std::string>& files, const char** error);
 
-// copycd:: -kf. metadata 가 NULL 이 아니면 parseGltf 가 부름.
+// copycd:: parseGltf 가 부름. parseMetadata 는 -kf 일 때, parseCurveMarks 는 아닐 때.
 const char* parseMeshFeatures(const cgltf_primitive& primitive, const Mesh& mesh, const char** error);
 bool parseMetadata(const cgltf_data* data, Metadata& metadata);
+void parseCurveMarks(const cgltf_data* data, Metadata& metadata);
 bool areFeaturesEqual(const Mesh& lhs, const Mesh& rhs);
 
 void processAnimation(Animation& animation, const Settings& settings);

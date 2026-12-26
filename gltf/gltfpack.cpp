@@ -21,7 +21,7 @@
 #include "../src/meshoptimizer.h"
 
 // copycd::. need to change when programe is changed.
-auto programVersion = "5.2612.22";
+auto programVersion = "5.2612.26";
 
 std::string getVersion()
 {
@@ -985,7 +985,7 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 	    {"KHR_gaussian_splatting", ext_splatting, true},
 	    {"EXT_texture_webp", (!json_textures.empty() && settings.texture_webp) || ext_texture_webp, true},
 	    {"EXT_mesh_gpu_instancing", ext_instancing, true},
-	    // copycd:: -kf
+	    // copycd:: -kf, 곡면 표시(ccdCurve)
 	    {"EXT_mesh_features", ext_mesh_features, false},
 	    {"EXT_structural_metadata", !metadata.json.empty(), false},
 	};
@@ -1145,7 +1145,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	cgltf_data* data = NULL;
 	std::vector<Mesh> meshes;
 	std::vector<Animation> animations;
-	Metadata metadata; // copycd:: -kf
+	Metadata metadata; // copycd::
 
 	std::string iext = getExtension(input);
 	std::string oext = output ? getExtension(output) : "";
@@ -1162,7 +1162,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	if (iext == ".gltf" || iext == ".glb")
 	{
 		const char* error = NULL;
-		data = parseGltf(input, meshes, animations, &error, settings.keep_features ? &metadata : NULL);
+		data = parseGltf(input, meshes, animations, &error, &metadata, settings.keep_features);
 
 		if (error)
 		{
@@ -2305,7 +2305,7 @@ int gltfMain(int argc, char** argv)
 			fprintf(stderr, "\t-kn: keep named nodes and meshes attached to named nodes so that named nodes can be transformed externally\n");
 			fprintf(stderr, "\t-km: keep named materials and disable named material merging\n");
 			fprintf(stderr, "\t-ke: keep extras data\n");
-			fprintf(stderr, "\t-kf: keep 3D Tiles feature properties (EXT_mesh_features and property tables in EXT_structural_metadata)\n");
+			fprintf(stderr, "\t-kf: keep 3D Tiles feature properties (EXT_mesh_features and property tables in EXT_structural_metadata); without it, only ccdCurve is kept\n");
 			fprintf(stderr, "\t-mm: merge instances of the same mesh together when possible\n");
 			fprintf(stderr, "\t-mi: use EXT_mesh_gpu_instancing when serializing multiple mesh instances\n");
 			fprintf(stderr, "\nMiscellaneous:\n");

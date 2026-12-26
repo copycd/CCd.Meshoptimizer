@@ -684,7 +684,7 @@ static cgltf_result validateDecompressedIndices(const cgltf_data* data)
 	return cgltf_result_success;
 }
 
-static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata)
+static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, bool keep_features)
 {
 	*error = NULL;
 
@@ -694,7 +694,7 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 		*error = "file requires Draco mesh compression support";
 	else if (needsDummyBuffers(data))
 		*error = "buffer has no data";
-	else if (metadata && !parseMetadata(data, *metadata)) // copycd:: losing the tables silently is worse than failing; also, this needs buffers that are freed below
+	else if (keep_features && !parseMetadata(data, *metadata)) // copycd:: losing the tables silently is worse than failing; also, this needs buffers that are freed below
 		*error = "invalid EXT_structural_metadata";
 
 	if (*error)
@@ -708,9 +708,16 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 	if (requiresExtension(data, "EXT_mesh_gpu_instancing") && data->scenes_count > 1)
 		fprintf(stderr, "Warning: file uses instancing and has more than one scene; results may be incorrect\n");
 
+	// copycd:: without -kf, only the marks of curved parts are kept; the tables are useless without EXT_mesh_features
+	if (metadata && !keep_features)
+	{
+		parseCurveMarks(data, *metadata);
+		keep_features = !metadata->json.empty();
+	}
+
 	std::vector<std::pair<size_t, size_t> > mesh_remap;
 
-	parseMeshesGltf(data, meshes, mesh_remap, metadata != NULL);
+	parseMeshesGltf(data, meshes, mesh_remap, keep_features);
 	parseMeshNodesGltf(data, meshes, mesh_remap);
 	parseAnimationsGltf(data, animations);
 
@@ -722,7 +729,7 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 	return data;
 }
 
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata)
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, bool keep_features)
 {
 	cgltf_data* data = NULL;
 
@@ -737,7 +744,7 @@ cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<A
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error, metadata);
+	return parseGltf(data, result, meshes, animations, error, metadata, keep_features);
 }
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
@@ -754,7 +761,7 @@ cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes,
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error, NULL);
+	return parseGltf(data, result, meshes, animations, error, NULL, false);
 }
 
 bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs)

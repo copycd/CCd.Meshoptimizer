@@ -8,6 +8,8 @@
 #include <ctype.h>
 #include <stdio.h>
 
+#include <algorithm>
+
 #define CGLTF_IMPLEMENTATION
 #include "../extern/cgltf.h"
 
@@ -20,6 +22,10 @@
 #undef CGLTF_IMPLEMENTATION
 #undef FAST_OBJ_IMPLEMENTATION
 #undef MICRO_PLY_IMPL
+
+// copycd:: a property that marks curved parts whose surfaces were cut into flat triangles; DiTAP Builder adds it, and the viewer uses it to draw
+//          these parts smooth again. unlike other properties it changes the picture when it's lost, so it's kept even without -kf.
+static const char* kCurveMark = "ccdCurve";
 
 // copycd:: parsing half of -kf (keep EXT_mesh_features and EXT_structural_metadata).
 //          cgltf only keeps the raw JSON text of extensions it doesn't know, so the text has to be tokenized again;
@@ -211,19 +217,8 @@ static bool parsePropertyTables(const cgltf_data* data, const char* json, const 
 	return true;
 }
 
-bool parseMetadata(const cgltf_data* data, Metadata& metadata)
+static bool parseMetadata(const cgltf_data* data, const char* json, Metadata& metadata)
 {
-	for (size_t i = 0; i < data->nodes_count; ++i)
-		if (findExtension(data->nodes[i].extensions, data->nodes[i].extensions_count, "EXT_instance_features"))
-		{
-			fprintf(stderr, "Warning: EXT_instance_features is not supported and will be skipped\n");
-			break;
-		}
-
-	const char* json = findExtension(data->data_extensions, data->data_extensions_count, "EXT_structural_metadata");
-	if (!json)
-		return true;
-
 	std::vector<jsmntok_t> tokens;
 	if (!parseJsonTokens(json, tokens) || tokens[0].type != JSMN_OBJECT)
 		return false;
@@ -270,6 +265,114 @@ bool parseMetadata(const cgltf_data* data, Metadata& metadata)
 
 	metadata.json += '}';
 	return true;
+}
+
+bool parseMetadata(const cgltf_data* data, Metadata& metadata)
+{
+	for (size_t i = 0; i < data->nodes_count; ++i)
+		if (findExtension(data->nodes[i].extensions, data->nodes[i].extensions_count, "EXT_instance_features"))
+		{
+			fprintf(stderr, "Warning: EXT_instance_features is not supported and will be skipped\n");
+			break;
+		}
+
+	const char* json = findExtension(data->data_extensions, data->data_extensions_count, "EXT_structural_metadata");
+
+	return !json || parseMetadata(data, json, metadata);
+}
+
+// finds properties of each class (members of an object) or of each property table (elements of an array)
+static bool findProperties(const char* json, const std::vector<jsmntok_t>& tokens, int items, std::vector<int>& result)
+{
+	int it = items + 1;
+
+	for (int i = 0; i < tokens[items].size; ++i)
+	{
+		if (tokens[items].type == JSMN_OBJECT && !isJsonKey(tokens[it++]))
+			return false;
+
+		int properties = findJsonMember(json, tokens, it, "properties");
+
+		if (properties >= 0 && tokens[properties].type != JSMN_OBJECT)
+			return false;
+
+		if (properties >= 0)
+			result.push_back(properties);
+
+		it = cgltf_skip_json(&tokens[0], it);
+		if (it < 0)
+			return false;
+	}
+
+	return true;
+}
+
+// copies EXT_structural_metadata without properties other than kCurveMark
+static bool filterCurveMarks(const char* json, std::string& result)
+{
+	std::vector<jsmntok_t> tokens;
+	if (!parseJsonTokens(json, tokens))
+		return false;
+
+	int schema = findJsonMember(json, tokens, 0, "schema");
+	int classes = schema < 0 ? -1 : findJsonMember(json, tokens, schema, "classes");
+	int tables = findJsonMember(json, tokens, 0, "propertyTables");
+
+	std::vector<int> properties;
+
+	if (classes >= 0 && !findProperties(json, tokens, classes, properties))
+		return false;
+
+	if (tables >= 0 && !findProperties(json, tokens, tables, properties))
+		return false;
+
+	// the schema can be before or after the tables
+	std::sort(properties.begin(), properties.end());
+
+	ptrdiff_t cursor = 0;
+
+	for (size_t i = 0; i < properties.size(); ++i)
+	{
+		const jsmntok_t& object = tokens[properties[i]];
+		int mark = findJsonMember(json, tokens, properties[i], kCurveMark);
+
+		// braces are a part of the token
+		result.append(json + cursor, object.start + 1 - cursor);
+		cursor = object.end - 1;
+
+		if (mark < 0)
+			continue;
+
+		if (tokens[mark].type != JSMN_OBJECT)
+			return false;
+
+		result += '"';
+		result += kCurveMark;
+		result += "\":";
+		result.append(json + tokens[mark].start, tokens[mark].end - tokens[mark].start);
+	}
+
+	result.append(json + cursor);
+	return true;
+}
+
+void parseCurveMarks(const cgltf_data* data, Metadata& metadata)
+{
+	const char* json = findExtension(data->data_extensions, data->data_extensions_count, "EXT_structural_metadata");
+
+	// files without the marks have to be processed as if the extension wasn't there, even when it's invalid
+	if (!json || !strstr(json, kCurveMark))
+		return;
+
+	std::string marks;
+	bool valid = filterCurveMarks(json, marks) && parseMetadata(data, marks.c_str(), metadata);
+
+	if (!valid)
+		fprintf(stderr, "Warning: ignoring %s because EXT_structural_metadata is invalid\n", kCurveMark);
+
+	// no views means that none of the tables have the mark
+	if (!valid || metadata.views.empty())
+		metadata = Metadata();
 }
 
 static unsigned int parseHex4(const char* text)
