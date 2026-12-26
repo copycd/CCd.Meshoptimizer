@@ -1546,12 +1546,24 @@ void writeNode(std::string& json, const cgltf_node& node, const std::vector<Node
 		append(json, "\"camera\":");
 		append(json, size_t(node.camera - data->cameras));
 	}
-	if (node.light)
+	// copycd:: 조명과 곡면 부재가 한 노드에 있을 수 있어, 여닫는 괄호를 밖으로 뺌
+	if (node.light || ni.solid)
 	{
 		comma(json);
-		append(json, "\"extensions\":{\"KHR_lights_punctual\":{\"light\":");
-		append(json, size_t(node.light - data->lights));
-		append(json, "}}");
+		append(json, "\"extensions\":{");
+		if (node.light)
+		{
+			append(json, "\"KHR_lights_punctual\":{\"light\":");
+			append(json, size_t(node.light - data->lights));
+			append(json, "}");
+		}
+		if (ni.solid)
+		{
+			comma(json);
+			append(json, "\"EXT_parametric_surfaces\":");
+			appendJson(json, ni.solid);
+		}
+		append(json, "}");
 	}
 }
 
@@ -1890,6 +1902,47 @@ void writeMetadataViews(std::string& json, std::string& bin, const Metadata& met
 
 		bin += metadata.views[i];
 	}
+}
+
+// copycd:: returns the index of the first accessor
+size_t writeSurfaceBuffers(std::vector<BufferView>& views, std::string& json_accessors, size_t& accr_offset, const Surfaces& surfaces)
+{
+	size_t result = accr_offset;
+
+	for (size_t i = 0; i < surfaces.buffers.size(); ++i)
+	{
+		const Surfaces::Buffer& buffer = surfaces.buffers[i];
+		size_t stride = cgltf_calc_size(buffer.accessor->type, buffer.accessor->component_type);
+
+		size_t view = getBufferView(views, BufferView::Kind_Surface, StreamFormat::Filter_None, BufferView::Compression_None, stride, -1);
+		views[view].data = buffer.data;
+
+		comma(json_accessors);
+		writeAccessor(json_accessors, view, 0, buffer.accessor->type, buffer.accessor->component_type, buffer.accessor->normalized, buffer.accessor->count);
+		accr_offset++;
+	}
+
+	return result;
+}
+
+// copycd:: accr_offset is the index returned by writeSurfaceBuffers
+void writeSurfaces(std::string& json, const Surfaces& surfaces, size_t accr_offset, const std::vector<MaterialInfo>& materials)
+{
+	comma(json);
+	append(json, "\"EXT_parametric_surfaces\":");
+
+	size_t cursor = 0;
+
+	for (size_t i = 0; i < surfaces.refs.size(); ++i)
+	{
+		const Surfaces::Ref& ref = surfaces.refs[i];
+
+		json.append(surfaces.json + cursor, ref.start - cursor);
+		append(json, ref.material ? size_t(materials[ref.index].remap) : accr_offset + ref.index);
+		cursor = ref.end;
+	}
+
+	append(json, surfaces.json + cursor);
 }
 
 void writeScene(std::string& json, const cgltf_scene& scene, const std::string& roots, const Settings& settings)

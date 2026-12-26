@@ -684,7 +684,7 @@ static cgltf_result validateDecompressedIndices(const cgltf_data* data)
 	return cgltf_result_success;
 }
 
-static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, bool keep_features)
+static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, Surfaces* surfaces, bool keep_features)
 {
 	*error = NULL;
 
@@ -696,6 +696,8 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 		*error = "buffer has no data";
 	else if (keep_features && !parseMetadata(data, *metadata)) // copycd:: losing the tables silently is worse than failing; also, this needs buffers that are freed below
 		*error = "invalid EXT_structural_metadata";
+	else if (keep_features && !parseSurfaces(data, *surfaces))
+		*error = "invalid EXT_parametric_surfaces";
 
 	if (*error)
 	{
@@ -713,6 +715,12 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 	{
 		parseCurveMarks(data, *metadata);
 		keep_features = !metadata->json.empty();
+
+		if (!parseSurfaces(data, *surfaces))
+		{
+			fprintf(stderr, "Warning: ignoring EXT_parametric_surfaces because it is invalid\n");
+			*surfaces = Surfaces();
+		}
 	}
 
 	std::vector<std::pair<size_t, size_t> > mesh_remap;
@@ -729,7 +737,7 @@ static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<
 	return data;
 }
 
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, bool keep_features)
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata, Surfaces* surfaces, bool keep_features)
 {
 	cgltf_data* data = NULL;
 
@@ -744,7 +752,7 @@ cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<A
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error, metadata, keep_features);
+	return parseGltf(data, result, meshes, animations, error, metadata, surfaces, keep_features);
 }
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
@@ -761,7 +769,7 @@ cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes,
 	result = (result == cgltf_result_success) ? decompressMeshopt(data) : result;
 	result = (result == cgltf_result_success) ? validateDecompressedIndices(data) : result;
 
-	return parseGltf(data, result, meshes, animations, error, NULL, false);
+	return parseGltf(data, result, meshes, animations, error, NULL, NULL, false);
 }
 
 bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs)

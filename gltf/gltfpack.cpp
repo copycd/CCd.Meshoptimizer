@@ -393,7 +393,24 @@ static bool sameQuantization(const QuantizationTexture& lhs, const QuantizationT
 	       lhs.bits == rhs.bits && lhs.normalized == rhs.normalized;
 }
 
-static size_t process(cgltf_data* data, const char* input_path, const char* output_path, const char* report_path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const Settings& settings, std::string& json, std::string& bin, std::string& fallback, size_t& fallback_size, const char* meshopt_ext, const Metadata& metadata)
+// copycd:: 곡면 부재를 놓는 노드에는 메시가 없고 면만 쓰는 재질도 있어서, 표시해 두지 않으면 안 쓰는 것으로 보고 지움
+static void markNeededSurfaces(cgltf_data* data, std::vector<NodeInfo>& nodes, std::vector<MaterialInfo>& materials, const Surfaces& surfaces)
+{
+	if (!surfaces.json)
+		return;
+
+	for (size_t i = 0; i < data->nodes_count; ++i)
+	{
+		nodes[i].solid = findExtension(data->nodes[i].extensions, data->nodes[i].extensions_count, "EXT_parametric_surfaces");
+		nodes[i].keep |= nodes[i].solid != NULL;
+	}
+
+	for (size_t i = 0; i < surfaces.refs.size(); ++i)
+		if (surfaces.refs[i].material)
+			materials[surfaces.refs[i].index].keep = true;
+}
+
+static size_t process(cgltf_data* data, const char* input_path, const char* output_path, const char* report_path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const Settings& settings, std::string& json, std::string& bin, std::string& fallback, size_t& fallback_size, const char* meshopt_ext, const Metadata& metadata, const Surfaces& surfaces)
 {
 	if (settings.verbose)
 	{
@@ -475,6 +492,7 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 
 	markNeededNodes(data, nodes, meshes, animations, settings);
 	markNeededMaterials(data, materials, meshes, settings);
+	markNeededSurfaces(data, nodes, materials, surfaces);
 
 	if (settings.simplify_ratio < 1)
 		computeMeshQuality(meshes);
@@ -914,6 +932,14 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 		writeAnimation(json_animations, views, json_accessors, accr_offset, animation, i, data, nodes, settings);
 	}
 
+	// copycd::
+	if (surfaces.json)
+	{
+		size_t surface_accr = writeSurfaceBuffers(views, json_accessors, accr_offset, surfaces);
+
+		writeSurfaces(json_extensions, surfaces, surface_accr, materials);
+	}
+
 	for (size_t i = 0; i < data->cameras_count; ++i)
 	{
 		const cgltf_camera& camera = data->cameras[i];
@@ -988,6 +1014,8 @@ static size_t process(cgltf_data* data, const char* input_path, const char* outp
 	    // copycd:: -kf, 곡면 표시(ccdCurve)
 	    {"EXT_mesh_features", ext_mesh_features, false},
 	    {"EXT_structural_metadata", !metadata.json.empty(), false},
+	    // copycd:: 메시가 있어 이 확장을 모르는 뷰어도 그릴 수 있으므로, 원본이 필수라고 했어도 필수로 적지 않음
+	    {"EXT_parametric_surfaces", surfaces.json != NULL, false},
 	};
 
 	for (size_t i = 0; i < data->extensions_required_count; ++i)
@@ -1146,6 +1174,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	std::vector<Mesh> meshes;
 	std::vector<Animation> animations;
 	Metadata metadata; // copycd::
+	Surfaces surfaces; // copycd::
 
 	std::string iext = getExtension(input);
 	std::string oext = output ? getExtension(output) : "";
@@ -1162,7 +1191,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	if (iext == ".gltf" || iext == ".glb")
 	{
 		const char* error = NULL;
-		data = parseGltf(input, meshes, animations, &error, &metadata, settings.keep_features);
+		data = parseGltf(input, meshes, animations, &error, &metadata, &surfaces, settings.keep_features);
 
 		if (error)
 		{
@@ -1268,7 +1297,7 @@ int gltfpack(const char* input, const char* output, const char* report, Settings
 	size_t fallback_size = 0;
 
 	json += '{';
-	size_t bufferspec_pos = process(data, input, output, report, meshes, animations, settings, json, bin, fallback, fallback_size, meshopt_ext, metadata);
+	size_t bufferspec_pos = process(data, input, output, report, meshes, animations, settings, json, bin, fallback, fallback_size, meshopt_ext, metadata, surfaces);
 	json += '}';
 
 	cgltf_free(data);
@@ -2305,7 +2334,7 @@ int gltfMain(int argc, char** argv)
 			fprintf(stderr, "\t-kn: keep named nodes and meshes attached to named nodes so that named nodes can be transformed externally\n");
 			fprintf(stderr, "\t-km: keep named materials and disable named material merging\n");
 			fprintf(stderr, "\t-ke: keep extras data\n");
-			fprintf(stderr, "\t-kf: keep 3D Tiles feature properties (EXT_mesh_features and property tables in EXT_structural_metadata); without it, only ccdCurve is kept\n");
+			fprintf(stderr, "\t-kf: keep 3D Tiles feature properties (EXT_mesh_features and property tables in EXT_structural_metadata); without it, only ccdCurve and EXT_parametric_surfaces are kept\n");
 			fprintf(stderr, "\t-mm: merge instances of the same mesh together when possible\n");
 			fprintf(stderr, "\t-mi: use EXT_mesh_gpu_instancing when serializing multiple mesh instances\n");
 			fprintf(stderr, "\nMiscellaneous:\n");
@@ -2471,7 +2500,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* buffer, size_t size)
 
 	std::string json, bin, fallback;
 	size_t fallback_size = 0;
-	process(data, NULL, NULL, NULL, meshes, animations, settings, json, bin, fallback, fallback_size, "KHR_meshopt_compression", Metadata());
+	process(data, NULL, NULL, NULL, meshes, animations, settings, json, bin, fallback, fallback_size, "KHR_meshopt_compression", Metadata(), Surfaces());
 
 	cgltf_free(data);
 

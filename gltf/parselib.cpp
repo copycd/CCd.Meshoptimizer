@@ -85,7 +85,7 @@ static int findJsonMember(const char* json, const std::vector<jsmntok_t>& tokens
 	return -1;
 }
 
-static const char* findExtension(const cgltf_extension* extensions, size_t count, const char* name)
+const char* findExtension(const cgltf_extension* extensions, size_t count, const char* name)
 {
 	for (size_t i = 0; i < count; ++i)
 		if (extensions[i].name && strcmp(extensions[i].name, name) == 0)
@@ -373,6 +373,86 @@ void parseCurveMarks(const cgltf_data* data, Metadata& metadata)
 	// no views means that none of the tables have the mark
 	if (!valid || metadata.views.empty())
 		metadata = Metadata();
+}
+
+static bool parseSurfaceRef(const char* json, const jsmntok_t& value, bool material, size_t count, Surfaces& surfaces)
+{
+	if (value.type != JSMN_PRIMITIVE)
+		return false;
+
+	for (ptrdiff_t i = value.start; i < value.end; ++i)
+		if (!isdigit(json[i]))
+			return false;
+
+	size_t index = cgltf_json_to_size(&value, reinterpret_cast<const uint8_t*>(json));
+
+	Surfaces::Ref ref = {size_t(value.start), size_t(value.end), material, index};
+	surfaces.refs.push_back(ref);
+
+	return index < count;
+}
+
+// copycd:: finds the numbers that have to change in EXT_parametric_surfaces, and saves the contents of its buffers since they are freed after parsing
+bool parseSurfaces(const cgltf_data* data, Surfaces& surfaces)
+{
+	const char* json = findExtension(data->data_extensions, data->data_extensions_count, "EXT_parametric_surfaces");
+	if (!json)
+		return true;
+
+	std::vector<jsmntok_t> tokens;
+	if (!parseJsonTokens(json, tokens))
+		return false;
+
+	int buffers = findJsonMember(json, tokens, 0, "buffers");
+	int faces = findJsonMember(json, tokens, 0, "faces");
+
+	if ((buffers >= 0 && tokens[buffers].type != JSMN_OBJECT) || (faces >= 0 && tokens[faces].type != JSMN_ARRAY))
+		return false;
+
+	for (int i = 0; buffers >= 0 && i < tokens[buffers].size; ++i)
+	{
+		// every value is a number, so a pair always takes two tokens
+		int it = buffers + 1 + i * 2;
+
+		if (!isJsonKey(tokens[it]) || !parseSurfaceRef(json, tokens[it + 1], false, data->accessors_count, surfaces))
+			return false;
+
+		const cgltf_accessor& accessor = data->accessors[surfaces.refs.back().index];
+		const uint8_t* contents = accessor.buffer_view && !accessor.is_sparse ? cgltf_buffer_view_data(accessor.buffer_view) : NULL;
+		if (!contents)
+			return false;
+
+		surfaces.refs.back().index = surfaces.buffers.size();
+		surfaces.buffers.push_back(Surfaces::Buffer());
+
+		Surfaces::Buffer& buffer = surfaces.buffers.back();
+		buffer.accessor = &accessor;
+
+		size_t size = cgltf_calc_size(accessor.type, accessor.component_type);
+
+		for (size_t j = 0; j < accessor.count; ++j)
+			buffer.data.append(reinterpret_cast<const char*>(contents) + accessor.offset + accessor.stride * j, size);
+	}
+
+	int face = faces + 1;
+
+	for (int i = 0; faces >= 0 && i < tokens[faces].size; ++i)
+	{
+		int material = findJsonMember(json, tokens, face, "material");
+
+		if (material >= 0 && !parseSurfaceRef(json, tokens[material], true, data->materials_count, surfaces))
+			return false;
+
+		face = cgltf_skip_json(&tokens[0], face);
+		if (face < 0)
+			return false;
+	}
+
+	// buffers can be before or after the faces
+	std::sort(surfaces.refs.begin(), surfaces.refs.end(), [](const Surfaces::Ref& l, const Surfaces::Ref& r) { return l.start < r.start; });
+
+	surfaces.json = json;
+	return true;
 }
 
 static unsigned int parseHex4(const char* text)

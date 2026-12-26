@@ -90,6 +90,28 @@ struct Metadata
 	std::vector<std::string> views;               // 표가 쓰는 bufferView 의 바이트
 };
 
+// copycd:: EXT_parametric_surfaces(원통 같은 곡면의 정의). 뷰어가 이것으로 곡면을 거리에 맞게 나누고 메시는 이 확장을 모르는 뷰어용이라,
+//          곡면 표시(ccdCurve)처럼 -kf 가 없어도 남김. 확장 안에서 파일의 다른 곳을 가리키는 번호는 buffers(accessor)와 면의 material 뿐임.
+struct Surfaces
+{
+	struct Ref
+	{
+		size_t start, end; // json 안에서 번호가 적힌 자리
+		bool material;     // true 면 재질, false 면 accessor
+		size_t index;      // 원본의 재질 번호 또는 buffers 의 순번
+	};
+
+	struct Buffer
+	{
+		const cgltf_accessor* accessor;
+		std::string data; // 뷰어가 파일에서 바로 읽으므로 압축하거나 줄이지 않고 원본 바이트 그대로 씀
+	};
+
+	const char* json = NULL; // 확장의 JSON 원문(cgltf 가 들고 있음). NULL 이면 곡면 정의가 없음
+	std::vector<Ref> refs;   // json 에 적힌 차례
+	std::vector<Buffer> buffers;
+};
+
 struct Track
 {
 	cgltf_node* node;
@@ -258,6 +280,8 @@ struct NodeInfo
 	bool has_mesh;
 	size_t mesh_index;
 	cgltf_skin* mesh_skin;
+
+	const char* solid; // copycd:: 곡면 부재를 놓는 노드면 EXT_parametric_surfaces 의 JSON 원문, 아니면 NULL
 };
 
 struct MaterialInfo
@@ -310,6 +334,7 @@ struct BufferView
 		Kind_Instance,
 		Kind_Image,
 		Kind_Splat,
+		Kind_Surface, // copycd:: EXT_parametric_surfaces
 		Kind_Count
 	};
 
@@ -346,7 +371,7 @@ bool writeFile(const char* path, const std::string& data);
 void removeFile(const char* path);
 
 cgltf_data* parseObj(const char* path, std::vector<Mesh>& meshes, const char** error);
-cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata = NULL, bool keep_features = false);
+cgltf_data* parseGltf(const char* path, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error, Metadata* metadata = NULL, Surfaces* surfaces = NULL, bool keep_features = false);
 cgltf_data* parseSplats(const char* path, std::vector<Mesh>& meshes, const char** error);
 
 cgltf_data* parseGlb(const void* buffer, size_t size, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error);
@@ -356,10 +381,14 @@ bool areExtrasEqual(const cgltf_extras& lhs, const cgltf_extras& rhs);
 // copycd:: 목록 모드의 목록 파일(경로 문자열의 JSON 배열)을 읽음.
 bool parseFileList(const char* path, std::vector<std::string>& files, const char** error);
 
-// copycd:: parseGltf 가 부름. parseMetadata 는 -kf 일 때, parseCurveMarks 는 아닐 때.
+// copycd:: cgltf 가 모르는 확장의 JSON 원문. 없으면 NULL
+const char* findExtension(const cgltf_extension* extensions, size_t count, const char* name);
+
+// copycd:: parseGltf 가 부름. parseMetadata 는 -kf 일 때, parseCurveMarks 는 아닐 때, parseSurfaces 는 늘.
 const char* parseMeshFeatures(const cgltf_primitive& primitive, const Mesh& mesh, const char** error);
 bool parseMetadata(const cgltf_data* data, Metadata& metadata);
 void parseCurveMarks(const cgltf_data* data, Metadata& metadata);
+bool parseSurfaces(const cgltf_data* data, Surfaces& surfaces);
 bool areFeaturesEqual(const Mesh& lhs, const Mesh& rhs);
 
 void processAnimation(Animation& animation, const Settings& settings);
@@ -466,6 +495,8 @@ void writeExtensions(std::string& json, const ExtensionInfo* extensions, size_t 
 void writeExtras(std::string& json, const cgltf_extras& extras);
 void writeMetadata(std::string& json, const Metadata& metadata, size_t view_offset);
 void writeMetadataViews(std::string& json, std::string& bin, const Metadata& metadata);
+size_t writeSurfaceBuffers(std::vector<BufferView>& views, std::string& json_accessors, size_t& accr_offset, const Surfaces& surfaces);
+void writeSurfaces(std::string& json, const Surfaces& surfaces, size_t accr_offset, const std::vector<MaterialInfo>& materials);
 void writeScene(std::string& json, const cgltf_scene& scene, const std::string& roots, const Settings& settings);
 
 /**
